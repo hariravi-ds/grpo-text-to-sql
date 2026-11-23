@@ -1,0 +1,10 @@
+# Training / GPU eval (tested against these versions)
+trl[vllm]==1.18.2
+transformers>=5.0
+peft>=0.17
+datasets
+accelerate
+# API reference eval
+openai
+# Tests (reward, eval and CLI tests need only the stdlib + pytest)
+pytest
