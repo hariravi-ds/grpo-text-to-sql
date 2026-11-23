@@ -48,10 +48,11 @@ Guards against reward hacking:
 
 ```
 src/grposql/   sqlexec.py (safe execution)  reward.py  prompts.py  data.py  evaluate.py
-scripts/       prepare_bird.py  train_grpo.py  evaluate.py  compare.py
-tests/         fixture DB + 27 tests for reward, guards, categories, CLI pipeline
+scripts/       fetch_bird.py  prepare_bird.py  make_bundle.py  train_grpo.py  evaluate.py  compare.py
+colab/run.ipynb  the whole loop on Colab, with Drive-backed checkpoints and resume
+tests/         fixture DB + 30 tests: reward, guards, categories, CLI pipeline, bundle portability, resume guards
                smoke/ tiny local model for a CPU run of the trainer
-docs/RUNBOOK.md  step-by-step GPU run
+docs/RUNBOOK.md  Colab and plain-GPU instructions
 ```
 
 ## Quick check (CPU, no downloads)
@@ -60,7 +61,7 @@ docs/RUNBOOK.md  step-by-step GPU run
 pip install pytest && pytest -q
 ```
 
-Full run: see [docs/RUNBOOK.md](docs/RUNBOOK.md).
+Full run: open `colab/run.ipynb` on an A100, or see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Roadmap
 

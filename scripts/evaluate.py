@@ -45,10 +45,25 @@ def gen_vllm(args, examples, msgs):
         lora = LoRARequest("grpo", 1, args.adapter)
     llm = LLM(**kw)
     sp = SamplingParams(temperature=0.0, max_tokens=args.max_new_tokens)
+
+    # vLLM rejects a prompt longer than max_model_len and would abort the whole batch.
+    # Skip those (scored as no_sql) so every model is penalized identically on huge schemas.
+    tok = llm.get_tokenizer()
+    budget = args.max_model_len - args.max_new_tokens
+    fits = []
+    for m in msgs:
+        text = tok.apply_chat_template(m, tokenize=False, add_generation_prompt=True, enable_thinking=args.enable_thinking)
+        fits.append(len(tok(text, add_special_tokens=False)["input_ids"]) <= budget)
+    if not all(fits):
+        print(f"  skipping {fits.count(False)} prompts longer than {budget} tokens (scored as no_sql)", flush=True)
     outs = llm.chat(
-        msgs, sp, lora_request=lora, chat_template_kwargs={"enable_thinking": args.enable_thinking}
+        [m for m, ok in zip(msgs, fits) if ok],
+        sp,
+        lora_request=lora,
+        chat_template_kwargs={"enable_thinking": args.enable_thinking},
     )
-    return [o.outputs[0].text for o in outs]
+    texts = iter(o.outputs[0].text for o in outs)
+    return [next(texts) if ok else "" for ok in fits]
 
 
 def gen_hf(args, examples, msgs):

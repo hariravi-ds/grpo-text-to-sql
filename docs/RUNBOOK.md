@@ -1,5 +1,17 @@
 # GPU runbook
 
+## Colab Pro (recommended path)
+
+Open `colab/run.ipynb` in Colab, choose **Runtime > Change runtime type > A100**, set `REPO_URL` (or drop `grpo-sql.zip` into `MyDrive/grpo-sql/`), and run all cells.
+
+- **GPU:** On an A100 it trains Qwen3-1.7B. If Colab only gives you an L4, it falls back to Qwen3-0.6B. It stops on a T4.
+- **Drive holds everything that has to survive a dead runtime:** a trimmed data bundle (only the databases used, not the full ~33 GB), checkpoints every 25 steps, and all eval results.
+- **Disconnects:** if the runtime dies, run all cells again. Finished steps (data, baseline eval) are skipped, and training resumes from the last checkpoint.
+- **Resume safety:** a run started on an A100 won't resume on an L4, because the model and settings differ. `train_grpo.py --resume` refuses rather than mixing two setups. 40GB and 80GB A100s use the same settings, so either works.
+- **Compute units:** an A100 burns roughly 5–8 units/hr. The 500-step run plus three evals should fit in a month of Pro units, but check the usage meter after the smoke run.
+
+The rest of this file is the same flow done by hand on any GPU box.
+
 Target: one 80GB GPU (A100 or H100) on RunPod, Lambda, Modal or similar. For Qwen3-1.7B, plan on a few hours of GPU time end to end. Do the smoke run first so a config mistake costs minutes, not hours.
 
 ## 1. Environment
@@ -14,19 +26,14 @@ huggingface-cli login   # only needed if you want to push the adapter
 ## 2. Data (BIRD)
 
 ```bash
-mkdir -p data/bird && cd data/bird
-wget https://bird-bench.oss-cn-beijing.aliyuncs.com/train.zip
-wget https://bird-bench.oss-cn-beijing.aliyuncs.com/dev.zip
-unzip train.zip && unzip dev.zip
-# The releases nest a databases zip inside. Unzip those too, then arrange it like this:
-#   data/bird/train.json   data/bird/train_databases/<db_id>/<db_id>.sqlite
-#   data/bird/dev.json     data/bird/dev_databases/<db_id>/<db_id>.sqlite
-cd ../..
+python scripts/fetch_bird.py --out data/bird          # downloads, unpacks nested zips, cleans up
 python scripts/prepare_bird.py --bird-root data/bird --out-dir data
 cat data/prep_stats.json   # check gold_error / gold_empty counts and that db_overlap is []
+# optional: a portable bundle with only the databases you'll use
+python scripts/make_bundle.py --data-dir data --out bundle --max-train-questions 3000
 ```
 
-The train databases are large (BIRD totals ~33 GB). Pick a pod with enough disk.
+The train databases are large (BIRD totals ~33 GB). Pick a box with enough disk.
 
 ## 3. Baseline eval (before)
 

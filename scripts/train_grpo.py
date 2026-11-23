@@ -12,6 +12,7 @@ Written against TRL 1.18 (GRPOConfig/GRPOTrainer, vllm_mode="colocate").
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -41,6 +42,29 @@ def build_dataset(path, tokenizer, max_prompt_tokens, enable_thinking, limit=Non
     return Dataset.from_list(rows)
 
 
+# Changing any of these mid-run changes what a "step" means, so resuming would silently mix two setups.
+RESUME_LOCKED = ["model", "train_sha256", "limit", "max_steps", "epochs", "lr", "lora_r", "num_generations",
+                 "batch_size", "grad_accum", "max_prompt_tokens", "max_completion_length", "seed", "enable_thinking"]
+
+
+def check_resume(args, out_dir: Path, get_last_checkpoint) -> str | None:
+    args_file = out_dir / "train_args.json"
+    last = get_last_checkpoint(str(out_dir)) if out_dir.is_dir() else None
+    if last and not args.resume:
+        raise SystemExit(f"{out_dir} already has checkpoints ({last}). Pass --resume, or use a new --run-name.")
+    if last and args_file.exists():
+        saved = json.loads(args_file.read_text())
+        diff = {k: (saved.get(k), getattr(args, k)) for k in RESUME_LOCKED if saved.get(k) != getattr(args, k)}
+        if diff:
+            raise SystemExit(f"Can't resume {out_dir}: settings changed since the run started: {diff}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not (last and args_file.exists()):
+        args_file.write_text(json.dumps(vars(args), indent=2))
+    if last:
+        print(f"resuming from {last}")
+    return last
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--train", required=True)
@@ -64,17 +88,24 @@ def main():
     ap.add_argument("--enable-thinking", action="store_true")
     ap.add_argument("--report-to", default="none", help="wandb | trackio | none")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--save-steps", type=int, default=50)
+    ap.add_argument("--resume", action="store_true", help="Continue from the latest checkpoint in the run dir, if any")
     args = ap.parse_args()
 
     import torch
     from peft import LoraConfig
     from transformers import AutoTokenizer
+    from transformers.trainer_utils import get_last_checkpoint
     from trl import GRPOConfig, GRPOTrainer
+
+    # Lock on the data's content, not its path: on Colab the path can change between sessions.
+    args.train_sha256 = hashlib.sha256(Path(args.train).read_bytes()).hexdigest()[:16]
+    out_dir = Path(args.output_root) / args.run_name
+    resume_from = check_resume(args, out_dir, get_last_checkpoint)
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, padding_side="left")
     dataset = build_dataset(args.train, tokenizer, args.max_prompt_tokens, args.enable_thinking, args.limit)
 
-    out_dir = Path(args.output_root) / args.run_name
     config = GRPOConfig(
         output_dir=str(out_dir),
         run_name=args.run_name,
@@ -103,7 +134,7 @@ def main():
         logging_steps=1,
         log_completions=True,
         num_completions_to_print=2,
-        save_steps=50,
+        save_steps=args.save_steps,
         save_total_limit=4,
         report_to=args.report_to,
     )
@@ -119,9 +150,8 @@ def main():
         processing_class=tokenizer,
         peft_config=peft_config,
     )
-    trainer.train()
+    trainer.train(resume_from_checkpoint=resume_from)
     trainer.save_model(str(out_dir / "final"))
-    (out_dir / "train_args.json").write_text(json.dumps(vars(args), indent=2))
     print(f"saved adapter to {out_dir / 'final'}")
 
 

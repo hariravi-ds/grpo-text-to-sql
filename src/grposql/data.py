@@ -70,5 +70,19 @@ def write_jsonl(rows: list[dict], path: str | Path) -> None:
 
 
 def read_jsonl(path: str | Path) -> list[dict]:
+    """Read rows; a relative db_path is resolved against the JSONL's own folder.
+
+    That makes a data bundle portable: copy the folder anywhere (Drive, /content, a pod)
+    and the paths still work, and the file's bytes don't change between machines.
+    """
+    base = Path(path).resolve().parent
+    rows = []
     with open(path) as f:
-        return [json.loads(line) for line in f if line.strip()]
+        for line in f:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            if "db_path" in r and not Path(r["db_path"]).is_absolute():
+                r["db_path"] = str(base / r["db_path"])
+            rows.append(r)
+    return rows
