@@ -114,7 +114,7 @@ Full run: open `colab/run.ipynb` on an A100, or see [docs/RUNBOOK.md](docs/RUNBO
 
 The model can call one tool, `run_sql(query)`, up to 4 times before giving its final query in a ```` ```sql ```` block. It uses TRL's `environment_factory`, with one `SQLEnv` per rollout. Why: in phase 1's error analysis, the remaining wrong answers include value-format mistakes (`'North Bohemia'` vs `'north Bohemia'`, date boundaries) and wrong-column picks that looking at the data could catch.
 
-- **Tool:** read-only, a single `SELECT`, 5s timeout, at most 20 rows shown plus the total row count, output capped at ~1,500 characters. Errors come back as text. The gold query never enters the environment.
+- **Tool:** read-only, a single `SELECT`, 5s timeout, at most 20 rows shown plus the total row count, output capped at ~1,500 characters. Errors come back as text. Each result ends with a reminder of the calls left and how to finish, added after the untrained model kept exploring and never answered (72% gave no final query on a 50-question check). The gold query never enters the environment.
 - **Reward:** identical to phase 1, scored only on the last assistant message. Calling the tool earns nothing, and SQL the model only ran through the tool doesn't count as its answer.
 - **Budget:** 4 calls (`max_tool_calling_iterations=4`). All turns and tool results share a 1,536-token completion budget. Tool-result tokens are masked from the loss by TRL.
 - **Training:** from the base Qwen3-1.7B with the same data, steps and settings as phase 1, so the only change is tool access.

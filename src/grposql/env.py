@@ -38,6 +38,15 @@ def format_result(res) -> str:
     return text
 
 
+def reminder(left: int) -> str:
+    """Appended to every tool result. The untrained model kept exploring and never answered
+    (72% no final query on a 50-question check), so each result says how much budget is left
+    and how to finish. It's tool output, so it is masked from the loss like the rest."""
+    if left <= 0:
+        return "(No calls left. Reply now with the final query in a ```sql block.)"
+    return f"({left} call{'s' if left != 1 else ''} left. When ready, reply with the final query in a ```sql block.)"
+
+
 class SQLEnv:
     def reset(self, db_path: str = "", **kwargs) -> None:
         # Only the database path is kept. The gold query never enters the environment.
@@ -59,4 +68,4 @@ class SQLEnv:
         if self.calls > MAX_CALLS:
             return f"Tool budget used up ({MAX_CALLS} calls). Give your final query in a ```sql block now."
         res = execute(self.db_path, query, timeout_s=TOOL_TIMEOUT_S, max_rows=MAX_ROWS_COUNTED)
-        return format_result(res)
+        return format_result(res) + "\n" + reminder(MAX_CALLS - self.calls)

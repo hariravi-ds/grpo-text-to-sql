@@ -34,7 +34,8 @@ def test_tool_output_has_header_rows_and_count(db):
     env.reset(db_path=db, gold_sql="SELECT 1", question="ignored")
     out = env.run_sql("SELECT name, year FROM students ORDER BY id")
     assert out.splitlines()[0] == "name | year"
-    assert "Asha | 1" in out and out.endswith("(5 rows)")
+    assert "Asha | 1" in out and "(5 rows)" in out
+    assert out.endswith("(3 calls left. When ready, reply with the final query in a ```sql block.)")
     assert not hasattr(env, "gold_sql")  # the gold query never enters the environment
 
 
@@ -57,8 +58,10 @@ def test_tool_errors_come_back_as_text_and_writes_are_blocked(db):
 def test_call_budget(db):
     env = SQLEnv()
     env.reset(db_path=db)
-    for _ in range(MAX_CALLS):
-        assert "budget" not in env.run_sql("SELECT 1")
+    outs = [env.run_sql("SELECT 1") for _ in range(MAX_CALLS)]
+    assert all("budget" not in o for o in outs)
+    assert outs[-2].endswith("(1 call left. When ready, reply with the final query in a ```sql block.)")
+    assert outs[-1].endswith("(No calls left. Reply now with the final query in a ```sql block.)")
     assert "budget used up" in env.run_sql("SELECT 1")
     env.reset(db_path=db)  # TRL reuses instances across rollouts; reset must clear the count
     assert "budget" not in env.run_sql("SELECT 1")
@@ -66,7 +69,7 @@ def test_call_budget(db):
 
 def test_agent_prompt_mentions_tool(db):
     sys_msg = build_messages(db, "q", agent=True)[0]["content"]
-    assert "run_sql" in sys_msg and "```sql" in sys_msg
+    assert "run_sql" in sys_msg and "```sql" in sys_msg and "last message must be the final query" in sys_msg
     assert "run_sql" not in build_messages(db, "q")[0]["content"]  # phase 1 prompt unchanged
 
 

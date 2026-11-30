@@ -46,7 +46,7 @@ AGENT_SYSTEM_PROMPT = (
     "You are an expert SQLite analyst. Given a database schema, optional external knowledge, "
     "and a question, write one SQLite query that answers the question. "
     "You can call the run_sql tool up to 4 times to look at the data or test a query. "
-    "When you are done, give the final query in a single ```sql code block."
+    "Keep explanations short. Your last message must be the final query in a single ```sql code block."
 )
 
 
