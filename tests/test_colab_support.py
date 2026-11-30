@@ -87,7 +87,7 @@ def test_bundle_is_portable_and_byte_stable(tmp_path):
 def _args(**kw):
     base = dict(model="m", train_sha256="abc", limit=None, max_steps=500, epochs=1.0, lr=2e-5, lora_r=32,
                 num_generations=8, batch_size=8, grad_accum=4, max_prompt_tokens=4096, max_completion_length=512,
-                seed=42, enable_thinking=False, resume=False)
+                seed=42, enable_thinking=False, resume=False, agent=False)
     return argparse.Namespace(**{**base, **kw})
 
 

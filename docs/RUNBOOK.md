@@ -12,6 +12,23 @@ Open `colab/run.ipynb` in Colab, choose **Runtime > Change runtime type > A100**
 
 The rest of this file is the same flow done by hand on any GPU box.
 
+## Phase 2 on Colab
+
+Open `colab/phase2.ipynb` on an A100 after phase 1 has finished. It reuses the data bundle and phase 1 results on Drive. It has two stop-and-look points:
+1. **Tool-format check:** the untrained base model on 50 questions with the tool. If "Questions where the tool was used" is 0%, the model's tool calls aren't parsing; don't train.
+2. **Smoke run:** 10 agent steps. Check for tool calls in the rollouts and a non-zero execution reward.
+
+Multi-turn rollouts are slower than phase 1. Read the per-step time early and multiply by 500 before committing compute units.
+
+By hand, on any GPU box:
+```bash
+python scripts/evaluate.py --data data/dev.jsonl --backend vllm-agent --model Qwen/Qwen3-1.7B --name base-agent
+python scripts/train_grpo.py --train data/train.jsonl --model Qwen/Qwen3-1.7B --agent --run-name grpo-agent
+python scripts/evaluate.py --data data/dev.jsonl --backend vllm-agent --model Qwen/Qwen3-1.7B \
+    --adapter outputs/grpo-agent/final --name grpo-agent
+python scripts/compare.py results/base results/base-agent results/grpo results/grpo-agent
+```
+
 Target: one 80GB GPU (A100 or H100) on RunPod, Lambda, Modal or similar. For Qwen3-1.7B, plan on a few hours of GPU time end to end. Do the smoke run first so a config mistake costs minutes, not hours.
 
 ## 1. Environment

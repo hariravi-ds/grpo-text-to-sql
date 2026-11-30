@@ -66,6 +66,68 @@ def gen_vllm(args, examples, msgs):
     return [next(texts) if ok else "" for ok in fits]
 
 
+def gen_vllm_agent(args, examples, msgs):
+    """Multi-turn run_sql agent on vLLM. Tool calls are parsed with TRL's own parser,
+    and the prompt is rendered with the same tool schema TRL uses in training."""
+    from transformers import AutoTokenizer
+    from trl.chat_template_utils import add_response_schema, parse_response
+    from vllm import LLM, SamplingParams
+
+    from grposql.agent import run_agent
+    from grposql.env import SQLEnv
+
+    kw = {"model": args.model, "max_model_len": args.max_model_len, "seed": 0}
+    lora = None
+    if args.adapter:
+        from vllm.lora.request import LoRARequest
+
+        kw.update(enable_lora=True, max_lora_rank=args.max_lora_rank)
+        lora = LoRARequest("grpo", 1, args.adapter)
+    llm = LLM(**kw)
+    tok = add_response_schema(AutoTokenizer.from_pretrained(args.model))
+    tools = [SQLEnv().run_sql]
+    start_len = {}  # conversation index -> prompt length before the first turn
+
+    def render(conv):
+        text = tok.apply_chat_template(
+            conv, tools=tools, tokenize=False, add_generation_prompt=True, enable_thinking=args.enable_thinking
+        )
+        return tok(text, add_special_tokens=False)["input_ids"]
+
+    def generate(batch):
+        reqs, slots = [], []
+        for i, conv in batch:
+            ids = render(conv)
+            start_len.setdefault(i, len(ids))
+            # Same limit as training: all turns plus tool results share one completion budget.
+            room = min(
+                args.max_new_tokens,
+                args.agent_max_completion - (len(ids) - start_len[i]),
+                args.max_model_len - len(ids),
+            )
+            if room < 16:
+                slots.append(None)
+                continue
+            slots.append(len(reqs))
+            reqs.append((ids, room))
+        outs = []
+        if reqs:
+            outs = llm.generate(
+                [{"prompt_token_ids": ids} for ids, _ in reqs],
+                [SamplingParams(temperature=0.0, max_tokens=room) for _, room in reqs],
+                lora_request=lora,
+            )
+        return [None if s is None else (list(outs[s].outputs[0].token_ids), reqs[s][0]) for s in slots]
+
+    def parse(out):
+        ids, prefix = out
+        return parse_response(tok, ids, prefix=prefix, tools=tools)
+
+    results = run_agent(msgs, [ex["db_path"] for ex in examples], generate, parse)
+    completions = [r.pop("completion") for r in results]
+    return completions, results
+
+
 def gen_hf(args, examples, msgs):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -110,7 +172,7 @@ def gen_openai(args, examples, msgs):
         return list(pool.map(one, msgs))
 
 
-BACKENDS = {"preds": gen_preds, "vllm": gen_vllm, "hf": gen_hf, "openai": gen_openai}
+BACKENDS = {"preds": gen_preds, "vllm": gen_vllm, "vllm-agent": gen_vllm_agent, "hf": gen_hf, "openai": gen_openai}
 
 
 def main():
@@ -132,15 +194,22 @@ def main():
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--enable-thinking", action="store_true", help="Must match how the model was trained")
+    ap.add_argument("--agent-max-completion", type=int, default=1536,
+                    help="vllm-agent: token budget for all turns + tool results (match training)")
     args = ap.parse_args()
+    agent = args.backend == "vllm-agent"
 
     examples = read_jsonl(args.data)[: args.limit]
-    msgs = [build_messages(ex["db_path"], ex["question"], ex["evidence"]) for ex in examples]
+    msgs = [build_messages(ex["db_path"], ex["question"], ex["evidence"], agent=agent) for ex in examples]
     print(f"[{args.name}] generating {len(examples)} with backend={args.backend}", flush=True)
     outs = BACKENDS[args.backend](args, examples, msgs)
+    extras = None
+    if agent:
+        outs, per_q = outs
+        extras = {ex["question_id"]: x for ex, x in zip(examples, per_q)}
     completions = {ex["question_id"]: o for ex, o in zip(examples, outs)}
 
-    rows = score(examples, completions, workers=args.workers)
+    rows = score(examples, completions, workers=args.workers, extras=extras)
     m = metrics(rows)
     out_dir = Path(args.out_dir) / args.name
     write_report(rows, m, out_dir, args.name)

@@ -21,17 +21,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from grposql.data import read_jsonl  # noqa: E402
 from grposql.prompts import build_messages  # noqa: E402
+from grposql.env import MAX_CALLS, SQLEnv  # noqa: E402
 from grposql.reward import REWARD_FUNCS, REWARD_WEIGHTS  # noqa: E402
 
 
-def build_dataset(path, tokenizer, max_prompt_tokens, enable_thinking, limit=None):
+def build_dataset(path, tokenizer, max_prompt_tokens, enable_thinking, limit=None, agent=False):
     from datasets import Dataset
 
     rows, dropped = [], 0
     for ex in read_jsonl(path)[:limit]:
-        msgs = build_messages(ex["db_path"], ex["question"], ex["evidence"])
+        msgs = build_messages(ex["db_path"], ex["question"], ex["evidence"], agent=agent)
         text = tokenizer.apply_chat_template(
-            msgs, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking
+            msgs,
+            tools=[SQLEnv().run_sql] if agent else None,  # the tool schema is part of the prompt in agent mode
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
         )
         n_tok = len(tokenizer(text, add_special_tokens=False)["input_ids"])
         if n_tok > max_prompt_tokens:  # huge schemas: skip rather than truncate the schema mid-table
@@ -43,7 +48,7 @@ def build_dataset(path, tokenizer, max_prompt_tokens, enable_thinking, limit=Non
 
 
 # Changing any of these mid-run changes what a "step" means, so resuming would silently mix two setups.
-RESUME_LOCKED = ["model", "train_sha256", "limit", "max_steps", "epochs", "lr", "lora_r", "num_generations",
+RESUME_LOCKED = ["agent", "model", "train_sha256", "limit", "max_steps", "epochs", "lr", "lora_r", "num_generations",
                  "batch_size", "grad_accum", "max_prompt_tokens", "max_completion_length", "seed", "enable_thinking"]
 
 
@@ -54,6 +59,8 @@ def check_resume(args, out_dir: Path, get_last_checkpoint) -> str | None:
         raise SystemExit(f"{out_dir} already has checkpoints ({last}). Pass --resume, or use a new --run-name.")
     if last and args_file.exists():
         saved = json.loads(args_file.read_text())
+        # Runs saved before --agent existed were single-turn runs.
+        saved.setdefault("agent", False)
         diff = {k: (saved.get(k), getattr(args, k)) for k in RESUME_LOCKED if saved.get(k) != getattr(args, k)}
         if diff:
             raise SystemExit(f"Can't resume {out_dir}: settings changed since the run started: {diff}")
@@ -80,7 +87,10 @@ def main():
     ap.add_argument("--batch-size", type=int, default=8, help="per-device prompts*generations per step")
     ap.add_argument("--grad-accum", type=int, default=4)
     ap.add_argument("--max-prompt-tokens", type=int, default=4096)
-    ap.add_argument("--max-completion-length", type=int, default=512)
+    ap.add_argument("--max-completion-length", type=int, default=None,
+                    help="Default 512, or 1536 with --agent (all turns + tool results share it)")
+    ap.add_argument("--agent", action="store_true",
+                    help="Phase 2: the model can call run_sql up to 4 times before answering (TRL environment_factory)")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--beta", type=float, default=0.0, help="KL coef; 0 skips the reference model")
     ap.add_argument("--vllm-mem", type=float, default=0.35)
@@ -91,6 +101,8 @@ def main():
     ap.add_argument("--save-steps", type=int, default=50)
     ap.add_argument("--resume", action="store_true", help="Continue from the latest checkpoint in the run dir, if any")
     args = ap.parse_args()
+    if args.max_completion_length is None:
+        args.max_completion_length = 1536 if args.agent else 512
 
     import torch
     from peft import LoraConfig
@@ -104,7 +116,9 @@ def main():
     resume_from = check_resume(args, out_dir, get_last_checkpoint)
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, padding_side="left")
-    dataset = build_dataset(args.train, tokenizer, args.max_prompt_tokens, args.enable_thinking, args.limit)
+    dataset = build_dataset(
+        args.train, tokenizer, args.max_prompt_tokens, args.enable_thinking, args.limit, agent=args.agent
+    )
 
     config = GRPOConfig(
         output_dir=str(out_dir),
@@ -119,6 +133,7 @@ def main():
         gradient_accumulation_steps=args.grad_accum,
         num_generations=args.num_generations,
         max_completion_length=args.max_completion_length,
+        max_tool_calling_iterations=MAX_CALLS if args.agent else None,
         temperature=args.temperature,
         beta=args.beta,
         loss_type="dapo",  # TRL default; token-level normalization, no length bias
@@ -149,6 +164,8 @@ def main():
         train_dataset=dataset,
         processing_class=tokenizer,
         peft_config=peft_config,
+        # One SQLEnv per rollout; its run_sql method becomes the model's tool. Reward is unchanged.
+        environment_factory=SQLEnv if args.agent else None,
     )
     trainer.train(resume_from_checkpoint=resume_from)
     trainer.save_model(str(out_dir / "final"))

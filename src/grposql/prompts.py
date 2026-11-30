@@ -42,9 +42,18 @@ def schema_text(db_path: str, sample_rows: int = 2) -> str:
         conn.close()
 
 
-def build_messages(db_path: str, question: str, evidence: str = "") -> list[dict]:
+AGENT_SYSTEM_PROMPT = (
+    "You are an expert SQLite analyst. Given a database schema, optional external knowledge, "
+    "and a question, write one SQLite query that answers the question. "
+    "You can call the run_sql tool up to 4 times to look at the data or test a query. "
+    "When you are done, give the final query in a single ```sql code block."
+)
+
+
+def build_messages(db_path: str, question: str, evidence: str = "", agent: bool = False) -> list[dict]:
     user = f"Database schema:\n{schema_text(db_path)}\n\n"
     if evidence:
         user += f"External knowledge: {evidence}\n\n"
     user += f"Question: {question}"
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
+    system = AGENT_SYSTEM_PROMPT if agent else SYSTEM_PROMPT
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]

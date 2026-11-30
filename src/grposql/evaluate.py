@@ -56,12 +56,15 @@ def categorize(completion: str, db_path: str, gold_sql: str) -> dict:
     return {**base, "category": cat, "correct": False}
 
 
-def score(examples: list[dict], completions: dict, workers: int = 8) -> list[dict]:
-    """examples: eval rows. completions: question_id -> raw model output."""
+def score(examples: list[dict], completions: dict, workers: int = 8, extras: dict | None = None) -> list[dict]:
+    """examples: eval rows. completions: question_id -> raw model output.
+    extras: optional question_id -> dict of per-question fields to keep (agent tool stats, transcript)."""
+    extras = extras or {}
 
     def one(ex):
         comp = completions.get(ex["question_id"], "")
         return {
+            **extras.get(ex["question_id"], {}),
             "question_id": ex["question_id"],
             "db_id": ex["db_id"],
             "difficulty": ex.get("difficulty", "unknown"),
@@ -90,6 +93,29 @@ def metrics(rows: list[dict]) -> dict:
         "valid_sql_rate": sum(r["valid"] for r in rows) / n if n else 0.0,
         "by_difficulty": {k: {"n": len(v), "acc": sum(v) / len(v)} for k, v in sorted(by_diff.items())},
         "categories": {c: cats.get(c, 0) for c in CATEGORIES if cats.get(c, 0)},
+        **tool_metrics(rows),
+    }
+
+
+def tool_metrics(rows: list[dict]) -> dict:
+    """Agent runs only: how the model used run_sql, and accuracy by number of calls."""
+    if not rows or "n_calls" not in rows[0]:
+        return {}
+    n = len(rows)
+    used = [r for r in rows if r["n_calls"] > 0]
+    by_calls = defaultdict(list)
+    for r in rows:
+        by_calls[min(r["n_calls"], 4)].append(r["correct"])
+    return {
+        "tool": {
+            "mean_calls": sum(r["n_calls"] for r in rows) / n,
+            "share_using_tool": len(used) / n,
+            "share_hit_budget": sum(r["hit_budget"] for r in rows) / n,
+            "share_changed_after_tool": (sum(r["changed_after_tool"] for r in used) / len(used)) if used else 0.0,
+            "acc_by_calls": {
+                (f"{k}+" if k == 4 else str(k)): {"n": len(v), "acc": sum(v) / len(v)} for k, v in sorted(by_calls.items())
+            },
+        }
     }
 
 
@@ -119,4 +145,21 @@ def write_report(rows: list[dict], m: dict, out_dir: str | Path, name: str) -> N
     lines += ["", "## Outcome breakdown", "", "| category | count | share |", "|---|---:|---:|"]
     for c, k in m["categories"].items():
         lines.append(f"| {c} | {k} | {k / m['n']:.1%} |")
+    if "tool" in m:
+        t = m["tool"]
+        lines += [
+            "",
+            "## Tool use",
+            "",
+            f"- Mean run_sql calls per question: {t['mean_calls']:.2f}",
+            f"- Questions where the tool was used: {t['share_using_tool']:.1%}",
+            f"- Final query differs from the first query tested (of questions using the tool): "
+            f"{t['share_changed_after_tool']:.1%}",
+            f"- Still asking for the tool after the budget ran out: {t['share_hit_budget']:.1%}",
+            "",
+            "| calls | n | exec acc |",
+            "|---|---:|---:|",
+        ]
+        for k, v in t["acc_by_calls"].items():
+            lines.append(f"| {k} | {v['n']} | {v['acc']:.1%} |")
     (out / "report.md").write_text("\n".join(lines) + "\n")

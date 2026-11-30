@@ -22,11 +22,19 @@ _pool = ThreadPoolExecutor(max_workers=16)  # sqlite3 releases the GIL while a q
 
 
 def completion_text(completion) -> str:
-    """TRL passes plain strings for standard datasets and message lists for conversational ones."""
+    """The text the answer is read from.
+
+    TRL passes plain strings for standard datasets and message lists for conversational
+    ones. In agent mode the list holds every turn (assistant, tool, assistant, ...); the
+    answer must be in the *last assistant* message, so SQL the model only ran through the
+    tool earlier never counts as its answer.
+    """
     if isinstance(completion, str):
         return completion
-    if isinstance(completion, list) and completion:
-        return completion[-1].get("content") or ""
+    if isinstance(completion, list):
+        for msg in reversed(completion):
+            if msg.get("role", "assistant") == "assistant":
+                return msg.get("content") or ""
     return ""
 
 

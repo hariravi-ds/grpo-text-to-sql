@@ -23,6 +23,7 @@ class ExecResult:
     error: str | None = None
     error_kind: str | None = None  # syntax | no_such_column | no_such_table | timeout | forbidden | runtime
     truncated: bool = False
+    columns: tuple = ()  # column names, used by the run_sql tool
 
 
 def _strip_comments(sql: str) -> str:
@@ -74,8 +75,8 @@ def execute(db_path: str, sql: str, timeout_s: float = 5.0, max_rows: int = 10_0
         rows = cur.fetchmany(max_rows + 1)
         truncated = len(rows) > max_rows
         rows = rows[:max_rows]
-        ncols = len(cur.description) if cur.description else 0
-        return ExecResult(ok=True, rows=tuple(tuple(r) for r in rows), ncols=ncols, truncated=truncated)
+        cols = tuple(d[0] for d in cur.description) if cur.description else ()
+        return ExecResult(ok=True, rows=tuple(tuple(r) for r in rows), ncols=len(cols), truncated=truncated, columns=cols)
     except sqlite3.Error as e:
         return ExecResult(ok=False, error=str(e), error_kind=_classify(str(e)))
     except Exception as e:  # noqa: BLE001 - surface anything odd as a runtime failure

@@ -35,7 +35,7 @@ Most of the gain is the model learning to write SQL that **runs**, not SQL that 
 | outcome | base | GRPO |
 |---|---:|---:|
 | correct | 401 | 451 |
-| no_such_column (hallucinated or unquoted column) | 376 | 154 |
+| no_such_column (hallucinated column) | 376 | 154 |
 | runtime error | 86 | 5 |
 | syntax error | 40 | 20 |
 | runs, wrong values | 227 | 429 |
@@ -92,9 +92,12 @@ Guards against reward hacking:
 
 ```
 src/grposql/   sqlexec.py (safe execution)  reward.py  prompts.py  data.py  evaluate.py
+               env.py (phase 2 run_sql tool)  agent.py (phase 2 multi-turn eval loop)
 scripts/       fetch_bird.py  prepare_bird.py  make_bundle.py  train_grpo.py  evaluate.py  compare.py
-colab/run.ipynb  the whole loop on Colab, with Drive-backed checkpoints and resume
-tests/         fixture DB + 30 tests: reward, guards, categories, CLI pipeline, bundle portability, resume guards
+colab/run.ipynb  phase 1 on Colab, with Drive-backed checkpoints and resume
+colab/phase2.ipynb  phase 2 (run_sql agent) on Colab, reusing phase 1's data and results
+tests/         fixture DB + 39 tests: reward, guards, categories, CLI pipeline, bundle portability, resume guards,
+               run_sql tool, multi-turn loop, Qwen3 tool-call parsing
                smoke/ tiny local model for a CPU run of the trainer
 docs/RUNBOOK.md  Colab and plain-GPU instructions
 ```
@@ -107,8 +110,20 @@ pip install pytest && pytest -q
 
 Full run: open `colab/run.ipynb` on an A100, or see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
+## Phase 2: run_sql agent (in progress, no results yet)
+
+The model can call one tool, `run_sql(query)`, up to 4 times before giving its final query in a ```` ```sql ```` block. It uses TRL's `environment_factory`, with one `SQLEnv` per rollout. Why: in phase 1's error analysis, the remaining wrong answers include value-format mistakes (`'North Bohemia'` vs `'north Bohemia'`, date boundaries) and wrong-column picks that looking at the data could catch.
+
+- **Tool:** read-only, a single `SELECT`, 5s timeout, at most 20 rows shown plus the total row count, output capped at ~1,500 characters. Errors come back as text. The gold query never enters the environment.
+- **Reward:** identical to phase 1, scored only on the last assistant message. Calling the tool earns nothing, and SQL the model only ran through the tool doesn't count as its answer.
+- **Budget:** 4 calls (`max_tool_calling_iterations=4`). All turns and tool results share a 1,536-token completion budget. Tool-result tokens are masked from the loss by TRL.
+- **Training:** from the base Qwen3-1.7B with the same data, steps and settings as phase 1, so the only change is tool access.
+- **Eval:** the same 1,532 questions with the same multi-turn loop (`--backend vllm-agent`, using TRL's own Qwen3 tool-call parser). The comparison has four rows: base, **base with the tool (untrained)**, phase 1 GRPO, and phase 2 GRPO. The untrained-with-tool row separates "RL taught it to use the tool" from "tool access alone helps". The report adds tool stats: calls per question, how often the final query differs from the first one tested, and accuracy by number of calls.
+
+Run it with `colab/phase2.ipynb`.
+
 ## Roadmap
 
 - [x] Phase 1: single-turn text-to-SQL, execution reward, eval harness (+3.3 pts held-out)
 - [ ] Ablation: valid_sql_reward weight 0 (tests the too_many_rows hypothesis)
-- [ ] Phase 2: multi-turn agent with a `run_sql` tool (TRL `environment_factory`). The model can inspect data and fix its query before answering. Compare against single-turn on the same eval.
+- [ ] Phase 2: multi-turn agent with a `run_sql` tool. Built and tested on CPU; GPU run pending.
